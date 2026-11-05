@@ -102,6 +102,14 @@ class SquadData:
 		# compareStrategies simulates, where prices change by week; None means "the
 		# budget minus totalCost", i.e. prices never change.
 		self.bank = None
+		# {playerId: price paid, in tenths of a million}, for players this squad
+		# bought at a known price - used to compute taxed sell price (see FPL's
+		# profit-tax rule) instead of assuming a player sells for nowCost. Purchase
+		# price lives here rather than on PlayerData because the same PlayerData is
+		# shared across many SquadData instances (DFS candidates, wildcard-search
+		# squads, compareStrategies trials) that may hold it at different prices.
+		# A player with no entry has an unknown purchase price.
+		self.purchasePriceTbl = dict()
 		for i in range(numPositions):
 			self.positionTbl.append(list())
 	def copyTo(self, other):
@@ -112,6 +120,7 @@ class SquadData:
 		other.totalPoints = self.totalPoints
 		other.objectiveValue = self.objectiveValue
 		other.bank = self.bank
+		other.purchasePriceTbl = self.purchasePriceTbl.copy()
 
 class Analyzer:
 	def __init__(self):
@@ -593,8 +602,9 @@ class Analyzer:
 	# at its weekly prices from the cost file (see _ensurePriceTables). PlayerData.nowCost
 	# is the current price, so squads, transfer policies and wildcard searches all see
 	# the week's prices; transfers are made at the prices of the week they take effect,
-	# players are bought and sold at the current price, and the bank only changes with
-	# transfers. The base prices are restored afterwards.
+	# players are bought at the current price and sold at the taxed sell price (see
+	# _getSellPrice), and the bank only changes with transfers. The base prices are
+	# restored afterwards.
 	def _evaluateStrategy(self, statTypeForSquad, statTypeForCaptain, squadData, transferPolicy=None, rng=None, simulatePrices=False):
 		if self.lastCompletedGameWeek < 1:
 			return 0 # no completed gameweeks yet (e.g. season hasn't started) - nothing to simulate
@@ -701,6 +711,20 @@ class Analyzer:
 				playerData.nowCost = prices[playerData.playerId]
 		self._priceWeek = week
 
+	# FPL's sell-price rule: a price rise since purchase only credits half the
+	# rise back to the bank, rounded down to the nearest £0.1m (profit//2, since
+	# nowCost/purchasePrice are already in tenths of a million); a price drop (or
+	# no change) gets no relief - the player sells at nowCost. A player with no
+	# entry in squadData.purchasePriceTbl (unknown purchase price) is assumed
+	# bought at nowCost, i.e. no profit or loss, so this is a no-op for squads
+	# that don't track purchase price.
+	def _getSellPrice(self, squadData, playerData):
+		purchasePrice = squadData.purchasePriceTbl.get(playerData.playerId, playerData.nowCost)
+		profit = playerData.nowCost - purchasePrice
+		if profit <= 0:
+			return playerData.nowCost
+		return purchasePrice + profit // 2
+
 	# Applies a list of (playerOut, playerIn) pairs to squadData in place.
 	def _applyTransfers(self, squadData, transfers):
 		for outPlayer, inPlayer in transfers:
@@ -710,7 +734,9 @@ class Analyzer:
 			squadData.totalCost += inPlayer.nowCost - outPlayer.nowCost
 			squadData.totalPoints += inPlayer.totalPoints - outPlayer.totalPoints
 			if squadData.bank is not None:
-				squadData.bank += outPlayer.nowCost - inPlayer.nowCost
+				squadData.bank += self._getSellPrice(squadData, outPlayer) - inPlayer.nowCost
+			squadData.purchasePriceTbl.pop(outPlayer.playerId, None)
+			squadData.purchasePriceTbl[inPlayer.playerId] = inPlayer.nowCost
 
 	# Thin wrapper around the forward/backward-search fallback logic already in
 	# _getStatSortedPlayerListForWeek, for looking up a single player's stat value.
@@ -741,7 +767,7 @@ class Analyzer:
 			if clubCountAfter >= self.maxNumPlayersPerTeam:
 				continue
 			bank = squadData.bank if squadData.bank is not None else self.budget - squadData.totalCost
-			if candidate.nowCost - outPlayerData.nowCost > bank:
+			if candidate.nowCost - self._getSellPrice(squadData, outPlayerData) > bank:
 				continue
 			return candidate
 		return None
@@ -933,6 +959,10 @@ class Analyzer:
 			if ok:
 				self._topUpSquadBudget(squadData, candidatePool, rng)
 				squadData.bank = self.budget - squadData.totalCost
+				# bought just now, at the current (starting-week) price
+				for posList in squadData.positionTbl:
+					for playerData in posList:
+						squadData.purchasePriceTbl[playerData.playerId] = playerData.nowCost
 				return squadData
 		assert 0, f"Could not generate a valid random squad after {maxAttempts} attempts"
 
@@ -1013,6 +1043,25 @@ class Analyzer:
 		totalStrategyPoints = self._evaluateStrategy(self.statTypeForSquad, self.statTypeForCaptain, bestSquadData)
 		print("%d %d %d" % (totalPoints, bestSquadData.totalCost, totalStrategyPoints))
 	
+	# Exact tax-aware affordability check for a complete candidate squad from
+	# findBestTransferOptions' DFS. The mid-search prune against self.budget (see
+	# _dfsFindBestSquad) is a cheap but optimistic upper bound - it assumes every
+	# dropped input-squad player sells for its full nowCost, overstating the
+	# money available once a sale is taxed (_getSellPrice). Kept input-squad
+	# players don't need to appear in this check at all: their nowCost is spent
+	# either way (embedded in the squad, not realized as cash), so this reduces
+	# to "can the bank plus the taxed proceeds of what's actually sold cover
+	# what's actually bought" - see the module notes above _getSellPrice.
+	def _isTransferAffordable(self, squadData):
+		inSquadIds = {p.playerId for posList in squadData.positionTbl for p in posList}
+		boughtCost = sum(p.nowCost for posList in squadData.positionTbl for p in posList
+						  if p.playerId not in self.inputSquadPlayers)
+		soldProceeds = sum(self._getSellPrice(self.inputSquadData, p)
+							for posList in self.inputSquadData.positionTbl for p in posList
+							if p.playerId not in inSquadIds)
+		bank = self.budget - self.inputSquadData.totalCost
+		return boughtCost <= bank + soldProceeds
+
 	def _dfsFindBestSquad(self, teamCountTbl, curIdxList, bestSquadData, curSquadData, numConsecutiveBadSearches, numPlayersNotOnInputSquad=None, outFn=None):
 		# assemble every possible squad
 		#print("%d %d %d %d" % (curIdxList[0], curIdxList[1], curIdxList[2], curIdxList[3]))
@@ -1062,7 +1111,9 @@ class Analyzer:
 					teamCountTbl[allPlayerList[i].teamId] -= 1
 				return  # we have already examined all squads with the current set of players, so we can end our search
 		# here we have a complete squad to compare against the best squad yet found
-		if bestSquadData.objectiveValue < curSquadData.objectiveValue or (bestSquadData.objectiveValue == curSquadData.objectiveValue and bestSquadData.totalCost > curSquadData.totalCost):
+		if numPlayersNotOnInputSquad is not None and not self._isTransferAffordable(curSquadData):
+			numConsecutiveBadSearches[0] += 1
+		elif bestSquadData.objectiveValue < curSquadData.objectiveValue or (bestSquadData.objectiveValue == curSquadData.objectiveValue and bestSquadData.totalCost > curSquadData.totalCost):
 			curSquadData.copyTo(bestSquadData)
 			if outFn != None:
 				self._writeBestSquadToFile(bestSquadData, outFn)
@@ -1074,6 +1125,7 @@ class Analyzer:
 		playerList.clear()
 		squadValue = 0
 		bank = None
+		purchasePrices = None  # {playerName: price in millions}, optional
 		with open(squadFn, 'r') as f:
 			squadData = json.load(f)
 			for key, val in squadData.items():
@@ -1091,8 +1143,21 @@ class Analyzer:
 				elif key == "bank":
 					assert isinstance(val, (int, float)), "In input squad file, bank value must be a number"
 					bank = val
-				else:		
+				elif key == "purchase_prices":
+					assert isinstance(val, dict), "In input squad file, purchase_prices value must be a map from player name to price"
+					purchasePrices = val
+				else:
 					assert 0, f"Unknown key in input squad file: {key}"
+		# optional: price each named player actually paid, in millions, for a taxed
+		# sell price instead of assuming a sale nets the current price (nowCost).
+		# A squad player missing here has an unknown purchase price.
+		if purchasePrices is not None:
+			for playerName, price in purchasePrices.items():
+				playerData = self.playerNameTbl.get(playerName)
+				assert playerData != None, f"Error: no player named {playerName}. Make sure full name is spelled correctly as it appears in the database!"
+				assert playerData.playerId in self.inputSquadPlayers, f"Error: purchase_prices has {playerName}, who isn't in the squad."
+				assert isinstance(price, (int, float)), f"In input squad file, purchase_prices[{playerName}] must be a number"
+				self.inputSquadData.purchasePriceTbl[playerData.playerId] = int(float(price) * 10)
 		assert bank is not None, "Must specify amount in bank for input squad!"
 		# calculate budget by adding squad value to bank value
 		self.budget = squadValue + int(float(bank) * 10) # convert to 100,000s of euros
@@ -1198,13 +1263,21 @@ class Analyzer:
 
 	# Writes squadData in the input squad file format (see _readInCustomSquadJSON):
 	# player names by position, plus the money left in the bank (in millions) out
-	# of the budget, so the file can be fed back in as an input squad.
+	# of the budget, so the file can be fed back in as an input squad. Also
+	# writes purchase_prices for whichever players have an entry in
+	# squadData.purchasePriceTbl, so a later sell-price tax calculation on this
+	# squad isn't stuck treating every player as just bought at nowCost.
 	def _writeSquadToJSON(self, squadData, outFn):
 		assert sum(len(posList) for posList in squadData.positionTbl) == self.fullSquadSize, "Error: no complete squad was found to write to " + outFn
 		squadJson = dict()
 		for key, posList in zip(("keepers", "defenders", "midfielders", "forwards"), squadData.positionTbl):
 			squadJson[key] = [playerData.name for playerData in posList]
 		squadJson["bank"] = round((self.budget - squadData.totalCost) / 10.0, 1)
+		purchasePrices = {playerData.name: round(squadData.purchasePriceTbl[playerData.playerId] / 10.0, 1)
+						   for posList in squadData.positionTbl for playerData in posList
+						   if playerData.playerId in squadData.purchasePriceTbl}
+		if purchasePrices:
+			squadJson["purchase_prices"] = purchasePrices
 		with open(outFn, 'w', encoding='utf-8') as fOut:
 			json.dump(squadJson, fOut, indent='\t', ensure_ascii=False)
 			fOut.write("\n")
@@ -1326,7 +1399,14 @@ class Analyzer:
 		self._readInCustomSquadJSON(squadFn, playerList)
 		# find metadata of squad
 		self._findCustomSquadMetadata()
-		print("Budget: %.1fm euros" % (self.budget/10.0))
+		# self.budget is the untaxed upper bound the DFS prunes against (see
+		# _isTransferAffordable) - print the real, taxed liquidation value instead:
+		# bank plus what fully selling the current squad would actually net.
+		bank = self.budget - self.inputSquadData.totalCost
+		taxedBudget = bank + sum(self._getSellPrice(self.inputSquadData, p)
+								  for posList in self.inputSquadData.positionTbl for p in posList)
+		taxNote = " (tax reduces this from %.1fm)" % (self.budget/10.0) if taxedBudget < self.budget else ""
+		print("Budget: %.1fm euros%s" % (taxedBudget/10.0, taxNote))
 		self._resolveRequiredPlayers()
 		self._createPlayerPositionTbl()
 		# find best team given the max transfers allowed
@@ -1370,6 +1450,15 @@ class Analyzer:
 				addedPlayers = iter([p for p in bestSquadData.positionTbl[posIdx] if p.playerId not in self.inputSquadPlayers])
 				newSquadData.positionTbl[posIdx] = [p if p.playerId in playersNotTransfered else next(addedPlayers) for p in self.inputSquadData.positionTbl[posIdx]]
 			newSquadData.totalCost = bestSquadData.totalCost
+			# kept players carry forward whatever purchase price was already on
+			# record; newly bought players are bought now, at nowCost
+			for posList in newSquadData.positionTbl:
+				for playerData in posList:
+					if playerData.playerId in playersNotTransfered:
+						if playerData.playerId in self.inputSquadData.purchasePriceTbl:
+							newSquadData.purchasePriceTbl[playerData.playerId] = self.inputSquadData.purchasePriceTbl[playerData.playerId]
+					else:
+						newSquadData.purchasePriceTbl[playerData.playerId] = playerData.nowCost
 			self._writeSquadToJSON(newSquadData, outSquadJsonFn)
 
 	# Compares a list of Strategy objects (see lib/strategies.py) by running each
@@ -1384,8 +1473,8 @@ class Analyzer:
 		rng = random.Random(seed)
 		self._ensurePriceTables()
 		if self.priceTbls['hasPriceChanges']:
-			# Players are bought and sold at the week's price, with no profit tax, so
-			# owning players whose price rises is worth more here than in real FPL.
+			# Players are bought at the week's price and sold at the taxed sell price
+			# (see _getSellPrice), same as real FPL.
 			print("Using per-gameweek prices from the cost file")
 		try:
 			self._setPricesForWeek(self._getStartWeek()) # buy the starting squads at the starting prices

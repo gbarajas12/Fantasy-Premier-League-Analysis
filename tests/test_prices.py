@@ -1,6 +1,7 @@
 """Tests for compareStrategies' use of the per-gameweek cost file: the price
-tables (Analyzer._ensurePriceTables / _setPricesForWeek), the per-squad bank, and
-a simulation that buys, sells and wildcards at each week's prices
+tables (Analyzer._ensurePriceTables / _setPricesForWeek), the per-squad bank, the
+taxed sell price on a transfer (Analyzer._getSellPrice / SquadData.purchasePriceTbl),
+and a simulation that buys, sells and wildcards at each week's prices
 (_evaluateStrategy(simulatePrices=True)).
 """
 import random
@@ -147,6 +148,9 @@ def test_replacement_affordability_without_a_bank_falls_back_to_the_budget():
 
 
 def test_transfers_keep_wealth_constant():
+    # outPlayer has no entry in purchasePriceTbl, so _getSellPrice falls back to
+    # nowCost (unknown purchase price => assumed no profit) and this is exactly
+    # the untaxed, wealth-conserving behavior as before purchase prices existed.
     a = _tiny_analyzer(None)
     outPlayer, inPlayer = a.playerNameTbl["A X"], a.playerNameTbl["B X"]
     squad = _squad_with([outPlayer], bank=10)
@@ -157,6 +161,42 @@ def test_transfers_keep_wealth_constant():
     noBank = _squad_with([outPlayer], bank=None)
     a._applyTransfers(noBank, [(outPlayer, inPlayer)])
     assert noBank.bank is None
+
+
+# --- sell-price tax -------------------------------------------------------------
+
+def test_sell_price_taxes_a_profit_rounding_down():
+    a = _tiny_analyzer(None)
+    player = a.playerNameTbl["A X"]  # nowCost 60
+    squad = _squad_with([player], bank=0)
+    squad.purchasePriceTbl[player.playerId] = 44  # profit 16 -> half 8, rounds down
+    assert a._getSellPrice(squad, player) == 52
+
+
+def test_sell_price_has_no_relief_on_a_loss():
+    a = _tiny_analyzer(None)
+    player = a.playerNameTbl["A X"]  # nowCost 60
+    squad = _squad_with([player], bank=0)
+    squad.purchasePriceTbl[player.playerId] = 70  # price dropped since purchase
+    assert a._getSellPrice(squad, player) == 60  # sells at nowCost, no relief on a loss
+
+
+def test_sell_price_falls_back_to_nowcost_without_a_known_purchase_price():
+    a = _tiny_analyzer(None)
+    player = a.playerNameTbl["A X"]
+    squad = _squad_with([player], bank=0)  # no purchasePriceTbl entry for player
+    assert a._getSellPrice(squad, player) == 60
+
+
+def test_apply_transfers_taxes_the_sale_and_tracks_the_new_purchase_price():
+    a = _tiny_analyzer(None)
+    outPlayer, inPlayer = a.playerNameTbl["A X"], a.playerNameTbl["B X"]  # 60, 50
+    squad = _squad_with([outPlayer], bank=10)
+    squad.purchasePriceTbl[outPlayer.playerId] = 44  # taxed sell price is 52, not 60
+    a._applyTransfers(squad, [(outPlayer, inPlayer)])
+    assert squad.bank == 10 + 52 - 50
+    assert outPlayer.playerId not in squad.purchasePriceTbl
+    assert squad.purchasePriceTbl[inPlayer.playerId] == inPlayer.nowCost
 
 
 # --- the simulation --------------------------------------------------------------
@@ -198,6 +238,24 @@ def test_simulation_buys_and_sells_at_each_weeks_prices(loaded_analyzer):
     assert spy.calls == a.lastCompletedGameWeek - 1
     assert squad.bank >= 0
     assert _current_prices(a) == base and a._priceWeek is None  # restored
+
+
+def test_wildcard_rebuild_never_overspends_the_taxed_liquidation_value(loaded_analyzer):
+    # WildcardTransferPolicy sizes its rebuild budget off a full-liquidation value
+    # (see strategies.py) that's a safe underestimate once sales are taxed, not an
+    # exact figure - stress it over several seeds to guard against the rebuild ever
+    # costing more than the squad can actually afford once _applyTransfers taxes
+    # each real sale.
+    a = loaded_analyzer
+    for seed in range(10):
+        squad = _starting_squad(a, seed)
+        policy = strategies.WildcardTransferPolicy(strategies.WorstFormTransferPolicy(WINDOW), [10, 30], WINDOW)
+        selector = strategies.WindowedFormSquadSelector(WINDOW)
+        selector.prepare(a)
+        policy.prepare(a)
+        (statSquad, statCaptain) = selector.getStatTypes()
+        a._evaluateStrategy(statSquad, statCaptain, squad, transferPolicy=policy, rng=random.Random(seed), simulatePrices=True)
+        assert squad.bank >= 0
 
 
 def test_prices_are_restored_when_a_policy_raises(loaded_analyzer):

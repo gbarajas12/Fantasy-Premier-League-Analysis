@@ -1,6 +1,9 @@
 """Tests for the optional squad JSON output of findBestSquad and
 findBestTransferOptions (Analyzer._writeSquadToJSON), which is written in the
-input squad file format so it can be fed straight back in.
+input squad file format so it can be fed straight back in - including
+purchase_prices, carried forward for kept players and freshly set (to nowCost)
+for newly bought ones, so a later sell-price tax calculation on the output
+squad isn't stuck treating every player as just bought.
 """
 import json
 import sys
@@ -76,7 +79,24 @@ def test_transfers_json_is_input_squad_with_transfers_applied(tmp_path):
                               str(tmp_path / "transfers.txt"), outSquadJsonFn=str(squadJsonFn))
     assert json.loads(squadJsonFn.read_text()) == {
         "keepers": ["PlayerA X"], "defenders": ["PlayerC X"],
-        "midfielders": ["PlayerD X"], "forwards": ["PlayerE X"], "bank": 0.0}
+        "midfielders": ["PlayerD X"], "forwards": ["PlayerE X"], "bank": 0.0,
+        # PlayerA was just bought (at nowCost 35 = 3.5m); the input squad had no
+        # purchase_prices for the others, so they're absent here too
+        "purchase_prices": {"PlayerA X": 3.5}}
+
+
+def test_transfers_json_carries_forward_a_kept_players_purchase_price(tmp_path):
+    # PlayerC (DEF) is never transferred - its purchase_prices entry should
+    # survive unchanged into the output, alongside PlayerA's fresh one from the
+    # PlayerB -> PlayerA swap tested above.
+    a = _build_small_analyzer()
+    squadFn = tmp_path / "input_squad.json"
+    squadFn.write_text(json.dumps({"keepers": ["PlayerB X"], "defenders": ["PlayerC X"],
+                                    "midfielders": ["PlayerD X"], "forwards": ["PlayerE X"],
+                                    "bank": 1.0, "purchase_prices": {"PlayerC X": 1.5}}))
+    squadJsonFn = tmp_path / "after.json"
+    a.findBestTransferOptions(str(squadFn), 1, str(tmp_path / "transfers.txt"), outSquadJsonFn=str(squadJsonFn))
+    assert json.loads(squadJsonFn.read_text())["purchase_prices"] == {"PlayerC X": 1.5, "PlayerA X": 3.5}
 
 
 def test_transfers_json_without_transfers_is_the_input_squad(tmp_path):

@@ -22,5 +22,22 @@
 		"Alexander Isak",
 		"Emersonn Correia da Silva"
 	],
-	"bank": 0.4
+	"bank": 0.4,
+	"purchase_prices": {
+		"Konstantinos Tzolakis": 4.7,
+		"Bart Verbruggen": 4.6,
+		"Maxim De Cuyper": 5.2,
+		"James Tarkowski": 6.2,
+		"Joško Gvardiol": 5.8,
+		"Jayden Bogle": 4.6,
+		"Riccardo Calafiori": 5.9,
+		"Marcus Tavernier": 6.5,
+		"Johan Manzambi": 6.1,
+		"Morgan Rogers": 7.9,
+		"Mohamed Belloumi": 5.2,
+		"Pascal Groß": 5.9,
+		"Erling Haaland": 15.5,
+		"Alexander Isak": 9.1,
+		"Emersonn Correia da Silva": 5.6
+	}
 }

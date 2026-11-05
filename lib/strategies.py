@@ -136,9 +136,15 @@ class WildcardTransferPolicy(TransferPolicy):
 	def selectTransfers(self, analyzer, squadData, weekIdx, weekSquad, weekSubs, rng):
 		if weekIdx + 1 not in self.wildcardWeeks:
 			return self.baseTransferPolicy.selectTransfers(analyzer, squadData, weekIdx, weekSquad, weekSubs, rng)
-		# the best squad the trial's money buys: its bank plus the value of its squad at the current prices
+		# the best squad the trial's money buys: its bank plus what fully liquidating
+		# its current squad would net at the taxed sell price (Analyzer._getSellPrice).
+		# Conservative for players the rebuild ends up keeping - they're never
+		# actually sold, so they really keep their full nowCost value - but that
+		# only makes this a safe underestimate of the true ceiling, never an
+		# overspend once the resulting transfers are applied.
 		bank = squadData.bank if squadData.bank is not None else analyzer.budget - squadData.totalCost
-		targetSquad = analyzer.getBestSquadForWeek(weekIdx, self.windowSize, squadData.totalCost + bank)
+		liquidationValue = sum(analyzer._getSellPrice(squadData, p) for posList in squadData.positionTbl for p in posList)
+		targetSquad = analyzer.getBestSquadForWeek(weekIdx, self.windowSize, liquidationValue + bank)
 		transfers = []
 		for posIdx, targetPlayers in enumerate(targetSquad):
 			currentPlayers = squadData.positionTbl[posIdx]

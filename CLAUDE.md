@@ -41,6 +41,16 @@ python3 -m pytest tests/ -v
   uses the same two calls so a required player survives the transfer search
   even when transferring them out would otherwise score higher. Fully
   synthetic.
+- `tests/test_transfer_tax.py` covers `Analyzer.findBestTransferOptions`' DFS
+  applying the sell-price tax (`Analyzer._getSellPrice`) to input-squad players
+  it drops, via an exact affordability check at each complete candidate squad
+  (`Analyzer._isTransferAffordable`) rather than the DFS's own mid-search budget
+  prune, which stays an optimistic (untaxed) upper bound for cheap pruning only.
+  A transfer that's exactly affordable at a dropped player's current price
+  (nowCost) can become unaffordable once that player has accrued profit (taxed
+  proceeds are less than nowCost), while a price drop since purchase still
+  sells at full nowCost (no tax relief on a loss). Fully synthetic, same style
+  as `tests/test_required_players.py`.
 - `tests/test_data_dir.py` covers `Analyzer.readDataFromDir`, which reads the
   standard-named files (`lib/fpl_data_files.py`) from an FPL data directory,
   the single data argument taken by `prog/findBestTeam.py`,
@@ -51,6 +61,10 @@ python3 -m pytest tests/ -v
 - `tests/test_output_squad_json.py` covers the optional squad JSON output
   (`--outputSquadJSON`) of `Analyzer.findBestSquad` and
   `Analyzer.findBestTransferOptions`, written in the input squad file format.
+  `findBestTransferOptions`' output carries `purchase_prices` forward: kept
+  players retain whatever was already on record, newly bought players are
+  recorded at nowCost, so feeding the output back in as a later input squad
+  doesn't lose the sell-price tax basis on kept players.
 - `tests/test_wildcard.py` covers the wildcard chip: `Analyzer.getBestSquadForWeek`
   (the cached exhaustive best-squad table by trailing-N-week points) and
   `strategies.WildcardTransferPolicy`.
@@ -58,6 +72,16 @@ python3 -m pytest tests/ -v
   `prog/costDataFromVaastav.py`), which builds the per-gameweek cost file from a
   season directory of the vaastav/Fantasy-Premier-League repo. Uses a tiny
   hand-made gws/ directory; the real clone is untracked.
+- `tests/test_fpl_squad_data.py` covers `fpl_squad_data.buildSquadJSON` (behind
+  `prog/grab_fpl_data.py --squadOutputFn/--squadId`), which reconstructs the
+  current_squad.json format (including `purchase_prices`) for a live FPL entry:
+  starts from the GW1 squad/prices, then replays every real transfer since in
+  (event, time) order - sold player's entry is dropped, bought player's is set
+  to its real `element_in_cost`, bank moves by the real `element_out_cost -
+  element_in_cost` - so a rebought player gets a fresh purchase price, not the
+  stale original one. Fully synthetic (hand-built bootstrap/picks/transfers
+  dicts); the real network calls are untested, same as the rest of
+  `grab_fpl_data.py`.
   `tests/fixtures/season_2025_26/fpl_gameweek_cost_data.json` is the real 2025-26
   per-gameweek cost file made with it; `readDataFromDir` uses it automatically, so
   the Active Squad Points recorded in `2025-26/team_of_the_season.txt` (2346) are
@@ -65,10 +89,16 @@ python3 -m pytest tests/ -v
 - `tests/test_prices.py` covers compareStrategies' use of the per-gameweek cost
   file: the price tables built from the raw cost file (not StatType.COST, which
   `readDataFromJSON` fills with the final price wherever the file has gaps),
-  `SquadData.bank`, and `_evaluateStrategy(simulatePrices=True)`, which moves
+  `SquadData.bank`, `SquadData.purchasePriceTbl` and the taxed sell price on a
+  transfer (`Analyzer._getSellPrice`: half of any price rise since purchase,
+  rounded down to the nearest £0.1m, same as real FPL; a price drop gets no
+  relief; an unrecorded purchase price is assumed to be the current price, i.e.
+  no profit or loss), and `_evaluateStrategy(simulatePrices=True)`, which moves
   `PlayerData.nowCost` through the season's prices (restored afterwards; players
-  are bought and sold at the week's price, no profit tax) and gives wildcards
-  each trial's actual money.
+  are bought at the week's price and sold at the taxed sell price) and gives
+  wildcards each trial's actual money (`WildcardTransferPolicy` sizes its rebuild
+  budget off the taxed liquidation value of the current squad, a safe
+  underestimate for players it ends up keeping rather than selling).
 - `tests/test_wildcard_strategy_sweep.py` only checks that the long strategy list in
   `prog/compareWildcardStrategySweep.py` (run separately, hundreds of strategies; its
   settings are at the top of that script) builds, and that the default list in
