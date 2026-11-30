@@ -103,7 +103,8 @@ python3 -m pytest tests/ -v
   wildcards each trial's actual money (`WildcardTransferPolicy` sizes its rebuild
   budget off the taxed liquidation value of the current squad, a safe
   underestimate for players it ends up keeping rather than selling).
-- `tests/test_wildcard_strategy_sweep.py` only checks that the long strategy list in
-  `prog/compareWildcardStrategySweep.py` (run separately, hundreds of strategies; its
-  settings are at the top of that script) builds, and that the default list in
-  `lib/strategies.py` stays small.
+- `tests/test_wildcard_strategy_sweep.py` only checks that the default strategy
+  list in `lib/strategies.py` stays small. The long strategy list in
+  `prog/compareWildcardStrategySweep.py` (run separately, hundreds of
+  strategies; its settings are at the top of that script and change often) is
+  no longer covered by a test.
