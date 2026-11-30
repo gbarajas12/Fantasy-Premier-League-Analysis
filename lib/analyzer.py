@@ -9,8 +9,9 @@ import matplotlib.pyplot as plt
 
 VALID_SQUAD_OPTIMIZATION_STATS = ('total_points', 'average_points_per_match', 'median_points_per_match')
 # squadOptimizationStat values that score a player on a per-match basis rather
-# than a season total, and so are vulnerable to a small sample of matches
-# outscoring a reliable starter (see Analyzer._hasPlayedEnoughGamesForPerMatchStat).
+# than a season total, and so are vulnerable to a small/stale sample of matches
+# outscoring a reliable starter (see Analyzer._hasPlayedEnoughGamesForPerMatchStat
+# and Analyzer._hasPlayedRecently).
 PER_MATCH_SQUAD_OPTIMIZATION_STATS = ('average_points_per_match', 'median_points_per_match')
 
 class StatType(Enum):
@@ -835,25 +836,40 @@ class Analyzer:
 						  if weekIdx in playerData.gameWeekTbl and playerData.gameWeekTbl[weekIdx].statTbl[StatType.MINUTES_PLAYED] > 0)
 		return gamesPlayed * 2 >= self.lastCompletedGameWeek
 
+	# True if playerData played (nonzero minutes) in at least one of the past
+	# numRecentMatches consecutive gameweeks ending at self.lastCompletedGameWeek.
+	# A missing gameWeekTbl entry counts as not played (0 minutes), same
+	# convention as _hasPlayedEnoughGamesForPerMatchStat. A season with fewer
+	# than numRecentMatches completed gameweeks just checks however many exist
+	# (there's no week 0). Catches a player who's currently injured/dropped
+	# despite a strong games-played record overall, which that other check
+	# alone wouldn't flag for several more weeks.
+	def _hasPlayedRecently(self, playerData, numRecentMatches=3):
+		firstWeek = max(1, self.lastCompletedGameWeek - numRecentMatches + 1)
+		return any(weekIdx in playerData.gameWeekTbl and playerData.gameWeekTbl[weekIdx].statTbl[StatType.MINUTES_PLAYED] > 0
+				   for weekIdx in range(firstWeek, self.lastCompletedGameWeek + 1))
+
 	# Returns a fresh list of per-position player lists passing the exclusion
 	# filters (excluded_players/excluded_teams, must have scored this season,
 	# and - under a per-match squadOptimizationStat - must have played at
-	# least half the season's gameweeks; all unless in curSquadPlayerIds). No
-	# dominance pruning, no sorting: reused unpruned by the random squad
-	# generator, which doesn't need the search-space reduction that
-	# _createPlayerPositionTbl's pruning below provides, and shouldn't lose
-	# cheap differentials to it.
+	# least half the season's gameweeks and have minutes in at least one of
+	# the last 3; all unless in curSquadPlayerIds). No dominance pruning, no
+	# sorting: reused unpruned by the random squad generator, which doesn't
+	# need the search-space reduction that _createPlayerPositionTbl's pruning
+	# below provides, and shouldn't lose cheap differentials to it.
 	def _buildFilteredPlayerPositionLists(self, curSquadPlayerIds):
 		positionLists = [list() for i in range(len(self.positionIdTbl))]
 		# self.objectiveTbl overrides squadOptimizationStat entirely (see
-		# _getSquadObjectiveValue - used by getBestSquadForWeek), so the games-played
-		# filter below must sit out whenever it's set, same as that method does.
-		checkGamesPlayed = self.objectiveTbl is None and self.squadOptimizationStat in PER_MATCH_SQUAD_OPTIMIZATION_STATS
+		# _getSquadObjectiveValue - used by getBestSquadForWeek), so the per-match
+		# eligibility filters below must sit out whenever it's set, same as that
+		# method does.
+		checkPerMatchEligibility = self.objectiveTbl is None and self.squadOptimizationStat in PER_MATCH_SQUAD_OPTIMIZATION_STATS
 		for name,playerData in self.playerNameTbl.items():
 			# skip players with no points
 			if playerData.totalPoints <= 0 and playerData.playerId not in curSquadPlayerIds:
 				continue
-			if checkGamesPlayed and playerData.playerId not in curSquadPlayerIds and not self._hasPlayedEnoughGamesForPerMatchStat(playerData):
+			if checkPerMatchEligibility and playerData.playerId not in curSquadPlayerIds and (
+					not self._hasPlayedEnoughGamesForPerMatchStat(playerData) or not self._hasPlayedRecently(playerData)):
 				continue
 			# NOTE: the following exclusion reasons supercede keeping players on the current squad
 			if playerData.name in self.playersToExclude:

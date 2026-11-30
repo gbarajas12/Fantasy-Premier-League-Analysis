@@ -27,12 +27,16 @@ python3 -m pytest tests/ -v
   `StatType.WEEK_POINTS` over the gameweeks a player played - not provided by
   the FPL API, so computed and cached by
   `Analyzer._getMedianPointsPerMatch`). Also covers the two per-match stats'
-  shared games-played filter (`Analyzer._hasPlayedEnoughGamesForPerMatchStat`):
-  a player with 0 minutes in more than half the gameweeks up to
-  `lastCompletedGameWeek` is excluded from either per-match optimization
-  entirely, regardless of its points-per-match value, so a small sample of
-  big matches can't outscore a reliable starter. Fully synthetic - real
-  2025-26 `points_per_game` data isn't reliably recoverable from any archived
+  shared eligibility filters: a games-played floor
+  (`Analyzer._hasPlayedEnoughGamesForPerMatchStat`) excluding a player with 0
+  minutes in more than half the gameweeks up to `lastCompletedGameWeek`, and a
+  recent-form check (`Analyzer._hasPlayedRecently`) excluding a player with 0
+  minutes in each of the last 3 consecutive gameweeks (even if they clear the
+  games-played floor on their season as a whole - catches a currently
+  injured/dropped player). Both apply regardless of the player's
+  points-per-match value, so neither a small sample of big matches nor a
+  since-benched hot streak can outscore a reliable starter. Fully synthetic -
+  real 2025-26 `points_per_game` data isn't reliably recoverable from any archived
   pull on disk (checked: stale/mismatched vs. the test fixtures).
 - `tests/test_required_players.py` covers the `required_players` config key,
   which forces `Analyzer.findBestSquad`'s DFS to include specific players in

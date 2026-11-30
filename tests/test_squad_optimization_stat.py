@@ -262,3 +262,90 @@ def test_median_points_per_match_prefers_the_consistent_scorer(tmp_path):
     assert GK_H not in content
     assert "Median Points Per Match" in content
     assert "10.0" in content
+
+
+GK_STARTER, GK_BENCHED = "PlayerJ Juliett", "PlayerK Kilo"
+
+
+def _build_analyzer_with_a_recently_benched_gk():
+    # 6-gameweek season. GK_BENCHED played weeks 1-3 (3 of 6 games - exactly
+    # half, so it clears _hasPlayedEnoughGamesForPerMatchStat on its own) but
+    # has 0 minutes in weeks 4-6, the last 3 - should still be excluded from
+    # per-match optimization, by _hasPlayedRecently, despite a much higher ppm
+    # than GK_STARTER (who played every week).
+    a = analyzer.Analyzer()
+    a.teamIdTbl = {1: analyzer.TeamData("Team One", 1), 2: analyzer.TeamData("Team Two", 2)}
+    a.budget = 100
+    a.positionCountTbl = [1, 1, 1, 1]
+    a.minPositionCountTbl = [1, 1, 1, 1]
+    a.maxPositionCountTbl = [1, 1, 1, 1]
+    a.startingSquadSize = 4
+    a.fullSquadSize = 4
+    a.lastCompletedGameWeek = 6
+
+    def addPlayer(firstName, lastName, playerId, totalPoints, nowCost, teamId, positionId, averagePointsPerMatch, weeksPlayed):
+        playerData = analyzer.PlayerData(firstName, lastName, playerId, totalPoints, nowCost, teamId, positionId, averagePointsPerMatch)
+        for weekIdx, weekPoints in weeksPlayed:
+            playerData.updateGameWeekTbl(weekIdx, weekPoints, nowCost, minutesPlayed=90)
+        a.playerNameTbl[playerData.name] = playerData
+
+    addPlayer("PlayerJ", "Juliett", 110, totalPoints=30, nowCost=20, teamId=1, positionId=1,
+              averagePointsPerMatch=5.0, weeksPlayed=[(1, 5), (2, 5), (3, 5), (4, 5), (5, 5), (6, 5)])
+    addPlayer("PlayerK", "Kilo", 111, totalPoints=36, nowCost=15, teamId=1, positionId=1,
+              averagePointsPerMatch=12.0, weeksPlayed=[(1, 12), (2, 12), (3, 12)])
+    # DEF/MID/FWD: sole candidates, played every week.
+    addPlayer("PlayerC", "Gamma", 103, totalPoints=30, nowCost=20, teamId=1, positionId=2,
+              averagePointsPerMatch=5.0, weeksPlayed=[(1, 5), (2, 5), (3, 5), (4, 5), (5, 5), (6, 5)])
+    addPlayer("PlayerD", "Delta", 104, totalPoints=30, nowCost=20, teamId=2, positionId=3,
+              averagePointsPerMatch=5.0, weeksPlayed=[(1, 5), (2, 5), (3, 5), (4, 5), (5, 5), (6, 5)])
+    addPlayer("PlayerE", "Epsilon", 105, totalPoints=30, nowCost=20, teamId=2, positionId=4,
+              averagePointsPerMatch=5.0, weeksPlayed=[(1, 5), (2, 5), (3, 5), (4, 5), (5, 5), (6, 5)])
+
+    return a
+
+
+def test_average_points_per_match_excludes_players_with_no_minutes_in_the_last_3_matches(tmp_path):
+    a = _build_analyzer_with_a_recently_benched_gk()
+    outFn = tmp_path / "out_avg_benched.txt"
+    a.findBestSquad(str(outFn), squadStat='average_points_per_match')
+
+    content = outFn.read_text()
+    assert GK_STARTER in content
+    assert GK_BENCHED not in content
+
+
+def test_median_points_per_match_excludes_players_with_no_minutes_in_the_last_3_matches(tmp_path):
+    a = _build_analyzer_with_a_recently_benched_gk()
+    outFn = tmp_path / "out_median_benched.txt"
+    a.findBestSquad(str(outFn), squadStat='median_points_per_match')
+
+    content = outFn.read_text()
+    assert GK_STARTER in content
+    assert GK_BENCHED not in content
+
+
+def test_total_points_keeps_players_with_no_recent_minutes(tmp_path):
+    # the recent-minutes filter only applies under a per-match stat.
+    a = _build_analyzer_with_a_recently_benched_gk()
+    outFn = tmp_path / "out_total_points_benched.txt"
+    a.findBestSquad(str(outFn), squadStat='total_points')
+
+    # GK_BENCHED (36 points) beats GK_STARTER (30 points) under total_points.
+    content = outFn.read_text()
+    assert GK_BENCHED in content
+    assert GK_STARTER not in content
+
+
+def test_average_points_per_match_keeps_a_player_whose_only_recent_minutes_are_3_weeks_back(tmp_path):
+    # Boundary case: minutes in exactly the oldest of the last 3 weeks (and
+    # none since) still counts as "played" within that window - only ALL
+    # THREE being 0 minutes should disqualify.
+    a = _build_analyzer_with_a_recently_benched_gk()
+    benched = a.playerNameTbl[GK_BENCHED]
+    benched.updateGameWeekTbl(4, weekPoints=12, weekCost=benched.nowCost, minutesPlayed=90)
+    outFn = tmp_path / "out_avg_boundary.txt"
+    a.findBestSquad(str(outFn), squadStat='average_points_per_match')
+
+    content = outFn.read_text()
+    assert GK_BENCHED in content
+    assert GK_STARTER not in content
