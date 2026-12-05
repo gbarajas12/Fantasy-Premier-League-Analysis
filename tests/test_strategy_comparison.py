@@ -107,7 +107,7 @@ def test_worst_form_transfer_strategy_stays_legal_after_a_full_season(loaded_ana
     strategy = strategies.Strategy(
         "worst_form_transfer_out",
         strategies.FixedStatSquadSelector(analyzer.StatType.FORM),
-        strategies.WorstFormTransferPolicy(),
+        strategies.WorstStatTransferPolicy(strategies.StatType.FORM),
     )
     strategy.squadSelector.prepare(a)
     strategy.transferPolicy.prepare(a)
@@ -132,7 +132,7 @@ def test_worst_form_transfer_strategy_changes_the_squad(loaded_analyzer):
     strategy = strategies.Strategy(
         "worst_form_transfer_out",
         strategies.FixedStatSquadSelector(analyzer.StatType.FORM),
-        strategies.WorstFormTransferPolicy(),
+        strategies.WorstStatTransferPolicy(strategies.StatType.FORM),
     )
     strategy.squadSelector.prepare(a)
     strategy.transferPolicy.prepare(a)
@@ -157,8 +157,8 @@ def test_compare_strategies_writes_its_file_sorted(loaded_analyzer, tmp_path):
     outFn = tmp_path / "out.txt"
     selector = strategies.FixedStatSquadSelector(analyzer.StatType.TOTAL_POINTS)
     strategyList = [strategies.Strategy("baseline", selector, strategies.NoTransferPolicy()),
-                    strategies.Strategy("transfer_5w", selector, strategies.WorstFormTransferPolicy(5)),
-                    strategies.Strategy("transfer_10w", selector, strategies.WorstFormTransferPolicy(10))]
+                    strategies.Strategy("transfer_5w", selector, strategies.WorstStatTransferPolicy(strategies.StatType.FORM, 5)),
+                    strategies.Strategy("transfer_10w", selector, strategies.WorstStatTransferPolicy(strategies.StatType.FORM, 10))]
     loaded_analyzer.compareStrategies(strategyList, numTrials=3, seed=1, outFn=str(outFn))
     means = [float(line.split("\t")[2]) for line in outFn.read_text().splitlines()[1:]]
     assert len(means) > 1 and means == sorted(means, reverse=True)

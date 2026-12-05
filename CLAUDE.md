@@ -103,8 +103,34 @@ python3 -m pytest tests/ -v
   wildcards each trial's actual money (`WildcardTransferPolicy` sizes its rebuild
   budget off the taxed liquidation value of the current squad, a safe
   underestimate for players it ends up keeping rather than selling).
-- `tests/test_wildcard_strategy_sweep.py` only checks that the default strategy
-  list in `lib/strategies.py` stays small. The long strategy list in
-  `prog/compareWildcardStrategySweep.py` (run separately, hundreds of
-  strategies; its settings are at the top of that script and change often) is
-  no longer covered by a test.
+- `tests/test_banked_free_transfers.py` covers `strategies.WorstStatTransferPolicy`'s
+  `waitWeeks` (`prog/compareStrategies.py --bankWeeks`, default 1; strategies named
+  with a `_bank<W>` suffix for W > 1): one free transfer is added per week (at most
+  5 banked); it makes no transfers for W-1 weeks, then spends every banked free
+  transfer on the worst players by its stat (best replacements, chosen in turn
+  against the squad after the earlier swaps). A free transfer with no valid
+  replacement stays banked, even for W=1 (two transfers the week after);
+  per-trial state must reset between trials.
+- `tests/test_worst_stat_transfer.py` covers `strategies.WorstStatTransferPolicy`'s
+  `statType`: FORM, total points, average or median points per match
+  (`transfer_<stat>` strategies via `prog/compareStrategies.py --transferStats`).
+  A FORM policy with no `windowSize` uses all previous weeks, so it must transfer
+  exactly like the total-points one, with or without banking.
+  The per-match stats are the per-week `StatType.AVERAGE_POINTS_PER_MATCH` /
+  `MEDIAN_POINTS_PER_MATCH` (over the weeks with minutes up to that week, so no
+  lookahead - unlike `points_per_game`, which is the season-end value), with the
+  per-match eligibility filters applied as of that week (the optional `weekIdx`
+  of `_hasPlayedEnoughGamesForPerMatchStat` / `_hasPlayedRecently`): ineligible
+  players are never bought and are sold first.
+- The long strategy list in `prog/compareWildcardStrategySweep.py` (run
+  separately, hundreds of strategies; its settings are at the top of that script
+  and change often) is not covered by a test.
+
+## Default strategies
+
+The default strategy list that `prog/compareStrategies.py` runs
+(`strategies.buildDefaultStrategies`, set by the constants near the end of
+`lib/strategies.py`) should stay at 20 strategies or fewer, so a default comparison
+stays quick. This is a guideline, not a hard rule, and no test enforces it: going
+over is fine when there's a reason. Put longer lists in their own script, like
+`prog/compareWildcardStrategySweep.py`, or behind `prog/compareStrategies.py` flags.

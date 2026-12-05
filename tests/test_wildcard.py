@@ -44,7 +44,7 @@ def _is_legal(a, squadPlayersByPosition):
 
 
 def _wildcard_policy(weeks):
-    return strategies.WildcardTransferPolicy(strategies.WorstFormTransferPolicy(windowSize=WINDOW), weeks, WINDOW)
+    return strategies.WildcardTransferPolicy(strategies.WorstStatTransferPolicy(strategies.StatType.FORM, WINDOW), weeks, WINDOW)
 
 
 # --- objective table ---------------------------------------------------------

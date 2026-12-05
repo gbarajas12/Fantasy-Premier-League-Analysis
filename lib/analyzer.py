@@ -23,6 +23,8 @@ class StatType(Enum):
 	MINUTES_PLAYED = 5
 	GOALS_FOR      = 6 # goals scored by a team
 	GOALS_AGAINST  = 7 # goals scored against a team
+	AVERAGE_POINTS_PER_MATCH = 8
+	MEDIAN_POINTS_PER_MATCH  = 9
 
 
 class PlayerGameWeekData:
@@ -35,6 +37,12 @@ class PlayerGameWeekData:
 		self.statTbl[StatType.FORM] = 0 # average of points from previous self.numWeeksForForm weeks 
 		self.statTbl[StatType.MEDIAN_POINTS] = 0 # median of points over all game weeks up to and including this week 
 		self.statTbl[StatType.MINUTES_PLAYED] = 0 # number of minutes played this gameWeek
+		# mean/median of points over the game weeks up to and including this week that
+		# the player played in (nonzero minutes); 0 if none yet. The week-by-week
+		# counterparts of PlayerData.averagePointsPerMatch and
+		# Analyzer._getMedianPointsPerMatch, which are as of the last completed week.
+		self.statTbl[StatType.AVERAGE_POINTS_PER_MATCH] = 0
+		self.statTbl[StatType.MEDIAN_POINTS_PER_MATCH] = 0
 
 
 class PlayerData:
@@ -389,6 +397,7 @@ class Analyzer:
 		for name,playerData in self.playerNameTbl.items():
 			pointsSum = 0
 			pointsList = list() # list of points for all weeks up to current week
+			matchPointsList = list() # points for the weeks up to current week with nonzero minutes
 			startWeek = self._getStartWeek()
 			for weekIdx in range(startWeek, self.lastCompletedGameWeek + 1):
 				gwData = playerData.gameWeekTbl.get(weekIdx)
@@ -399,6 +408,11 @@ class Analyzer:
 				pointsList.append(weekPoints)
 				gwData.statTbl[StatType.TOTAL_POINTS] = pointsSum
 				gwData.statTbl[StatType.MEDIAN_POINTS] = self._getMedian(pointsList)
+				if gwData.statTbl[StatType.MINUTES_PLAYED] > 0:
+					matchPointsList.append(weekPoints)
+				if matchPointsList:
+					gwData.statTbl[StatType.AVERAGE_POINTS_PER_MATCH] = sum(matchPointsList) / len(matchPointsList)
+					gwData.statTbl[StatType.MEDIAN_POINTS_PER_MATCH] = self._getMedian(matchPointsList)
 			if self.numPrevWeeksForData == -1:
 				if pointsSum != playerData.totalPoints:
 					print("WARNING: Player %s (id: %d, Team: %s) total points mismatch: %d (reported total) vs. %d (summed total)" % (name, playerData.playerId, self.teamIdTbl[playerData.teamId].name, playerData.totalPoints, pointsSum))
@@ -827,27 +841,31 @@ class Analyzer:
 	# True if playerData played (nonzero minutes) in at least half of the
 	# gameweeks from week 1 up to self.lastCompletedGameWeek ("the gameweek of
 	# interest" - the current point findBestSquad/findBestTransferOptions are
-	# evaluating from). A missing gameWeekTbl entry counts as not played (0
+	# evaluating from), or up to weekIdx if given (a simulated week, for the
+	# per-match transfer policies in lib/strategies.py). A missing gameWeekTbl entry counts as not played (0
 	# minutes). Used to keep a handful of explosive matches from outscoring a
 	# reliable starter under either per-match stat (see
 	# PER_MATCH_SQUAD_OPTIMIZATION_STATS, _buildFilteredPlayerPositionLists).
-	def _hasPlayedEnoughGamesForPerMatchStat(self, playerData):
-		gamesPlayed = sum(1 for weekIdx in range(1, self.lastCompletedGameWeek + 1)
-						  if weekIdx in playerData.gameWeekTbl and playerData.gameWeekTbl[weekIdx].statTbl[StatType.MINUTES_PLAYED] > 0)
-		return gamesPlayed * 2 >= self.lastCompletedGameWeek
+	def _hasPlayedEnoughGamesForPerMatchStat(self, playerData, weekIdx=None):
+		lastWeek = self.lastCompletedGameWeek if weekIdx is None else weekIdx
+		gamesPlayed = sum(1 for i in range(1, lastWeek + 1)
+						  if i in playerData.gameWeekTbl and playerData.gameWeekTbl[i].statTbl[StatType.MINUTES_PLAYED] > 0)
+		return gamesPlayed * 2 >= lastWeek
 
 	# True if playerData played (nonzero minutes) in at least one of the past
-	# numRecentMatches consecutive gameweeks ending at self.lastCompletedGameWeek.
+	# numRecentMatches consecutive gameweeks ending at self.lastCompletedGameWeek
+	# (or at weekIdx if given, as in _hasPlayedEnoughGamesForPerMatchStat).
 	# A missing gameWeekTbl entry counts as not played (0 minutes), same
 	# convention as _hasPlayedEnoughGamesForPerMatchStat. A season with fewer
 	# than numRecentMatches completed gameweeks just checks however many exist
 	# (there's no week 0). Catches a player who's currently injured/dropped
 	# despite a strong games-played record overall, which that other check
 	# alone wouldn't flag for several more weeks.
-	def _hasPlayedRecently(self, playerData, numRecentMatches=3):
-		firstWeek = max(1, self.lastCompletedGameWeek - numRecentMatches + 1)
-		return any(weekIdx in playerData.gameWeekTbl and playerData.gameWeekTbl[weekIdx].statTbl[StatType.MINUTES_PLAYED] > 0
-				   for weekIdx in range(firstWeek, self.lastCompletedGameWeek + 1))
+	def _hasPlayedRecently(self, playerData, numRecentMatches=3, weekIdx=None):
+		lastWeek = self.lastCompletedGameWeek if weekIdx is None else weekIdx
+		firstWeek = max(1, lastWeek - numRecentMatches + 1)
+		return any(i in playerData.gameWeekTbl and playerData.gameWeekTbl[i].statTbl[StatType.MINUTES_PLAYED] > 0
+				   for i in range(firstWeek, lastWeek + 1))
 
 	# Returns a fresh list of per-position player lists passing the exclusion
 	# filters (excluded_players/excluded_teams, must have scored this season,

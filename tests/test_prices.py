@@ -229,7 +229,7 @@ def test_simulation_buys_and_sells_at_each_weeks_prices(loaded_analyzer):
     squad = _starting_squad(a, 3)
     wealthAtStart = squad.bank + squad.totalCost
     assert wealthAtStart == a.budget
-    spy = _SpyPolicy(strategies.WildcardTransferPolicy(strategies.WorstFormTransferPolicy(WINDOW), [10, 30], WINDOW), a)
+    spy = _SpyPolicy(strategies.WildcardTransferPolicy(strategies.WorstStatTransferPolicy(strategies.StatType.FORM, WINDOW), [10, 30], WINDOW), a)
     selector = strategies.WindowedFormSquadSelector(WINDOW)
     selector.prepare(a)
     spy.prepare(a)
@@ -249,7 +249,7 @@ def test_wildcard_rebuild_never_overspends_the_taxed_liquidation_value(loaded_an
     a = loaded_analyzer
     for seed in range(10):
         squad = _starting_squad(a, seed)
-        policy = strategies.WildcardTransferPolicy(strategies.WorstFormTransferPolicy(WINDOW), [10, 30], WINDOW)
+        policy = strategies.WildcardTransferPolicy(strategies.WorstStatTransferPolicy(strategies.StatType.FORM, WINDOW), [10, 30], WINDOW)
         selector = strategies.WindowedFormSquadSelector(WINDOW)
         selector.prepare(a)
         policy.prepare(a)
@@ -279,7 +279,7 @@ def test_simulate_prices_does_nothing_without_price_changes(tmp_path):
     squad1 = _starting_squad(a, 2)
     squad2 = analyzer.SquadData(a.numPositions)
     squad1.copyTo(squad2)
-    policy = strategies.WorstFormTransferPolicy(WINDOW)
+    policy = strategies.WorstStatTransferPolicy(strategies.StatType.FORM, WINDOW)
     policy.prepare(a)
     results = []
     for squad, simulate in ((squad1, False), (squad2, True)):
@@ -292,9 +292,9 @@ def test_simulate_prices_does_nothing_without_price_changes(tmp_path):
 def test_compare_strategies_uses_the_prices_and_restores_them(loaded_analyzer, tmp_path, capsys):
     def build():
         return [strategies.Strategy("t", strategies.FixedStatSquadSelector(analyzer.StatType.TOTAL_POINTS),
-                                    strategies.WorstFormTransferPolicy(WINDOW)),
+                                    strategies.WorstStatTransferPolicy(strategies.StatType.FORM, WINDOW)),
                 strategies.Strategy("wc", strategies.WindowedFormSquadSelector(WINDOW),
-                                    strategies.WildcardTransferPolicy(strategies.WorstFormTransferPolicy(WINDOW), [10, 30], WINDOW))]
+                                    strategies.WildcardTransferPolicy(strategies.WorstStatTransferPolicy(strategies.StatType.FORM, WINDOW), [10, 30], WINDOW))]
     a = loaded_analyzer
     base = _current_prices(a)
     withPrices = a.compareStrategies(build(), numTrials=3, seed=7)
