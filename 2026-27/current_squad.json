@@ -13,7 +13,7 @@
 	"midfielders": [
 		"Marcus Tavernier",
 		"Johan Manzambi",
-		"Morgan Rogers",
+		"Florian Wirtz",
 		"Mohamed Belloumi",
 		"Pascal Groß"
 	],
@@ -22,7 +22,7 @@
 		"Alexander Isak",
 		"Francisco Evanilson de Lima Barbosa"
 	],
-	"bank": 0.0,
+	"bank": 0.1,
 	"purchase_prices": {
 		"Konstantinos Tzolakis": 4.7,
 		"Bart Verbruggen": 4.6,
@@ -33,7 +33,7 @@
 		"Riccardo Calafiori": 5.9,
 		"Marcus Tavernier": 6.5,
 		"Johan Manzambi": 6.1,
-		"Morgan Rogers": 7.9,
+		"Florian Wirtz": 7.7,
 		"Mohamed Belloumi": 5.2,
 		"Pascal Groß": 5.9,
 		"Erling Haaland": 15.5,
