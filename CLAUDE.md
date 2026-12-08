@@ -68,7 +68,17 @@ python3 -m pytest tests/ -v
   `findBestTransferOptions`' output carries `purchase_prices` forward: kept
   players retain whatever was already on record, newly bought players are
   recorded at nowCost, so feeding the output back in as a later input squad
-  doesn't lose the sell-price tax basis on kept players.
+  doesn't lose the sell-price tax basis on kept players. Its `bank` is what is left
+  after sold players net only their taxed sell price.
+- `tests/test_free_hit.py` covers `Analyzer.findFreeHitSquad` (behind
+  `prog/findBestTeam.py --freeHit`, search in `lib/free_hit.py`), which optimizes
+  the active squad (starting 11) instead of all 15 players: cheapest possible
+  substitutes, then the best active squad with the remaining budget, then the best
+  substitutes with the leftovers. `required_players` must be in the active squad.
+  With an input squad, transfers are unlimited and the budget is the bank plus the
+  taxed sell prices (a kept player costs his sell price, i.e. nothing is taxed).
+  Checked against brute force on small random squads, plus sanity checks on the
+  2025-26 fixture data.
 - `tests/test_wildcard.py` covers the wildcard chip: `Analyzer.getBestSquadForWeek`
   (the cached exhaustive best-squad table by trailing-N-week points) and
   `strategies.WildcardTransferPolicy`.

@@ -14,7 +14,10 @@ if __name__ == '__main__':
 	parser.add_argument('--maxNumTransfers', required=False, help='Maximum number of transfers allowed from input squad. If specified, will find best transfers instead of best overall team.')
 	parser.add_argument('--squadStat', required=False, default='total_points', choices=list(analyzer.VALID_SQUAD_OPTIMIZATION_STATS), help='Stat findBestSquad/findBestTransferOptions optimizes for when choosing the 15-man squad. Defaults to total_points.')
 	parser.add_argument('--outputSquadJSON', required=False, help='Name of file to which the resulting squad will be written as json, in the same format as the --inputSquad file. For best transfers, this is the input squad with the transfers applied.')
+	parser.add_argument('--freeHit', action='store_true', help='Optimize the active squad (starting 11) rather than the full squad of 15: the substitutes get the least money possible, and then only what the best active squad leaves over. With --inputSquad, allows unlimited transfers from that squad, with the budget being its bank plus what its players sell for (after the tax on profits). Otherwise, the budget is the one in the config file.')
 	args = parser.parse_args()
+	if args.freeHit and args.maxNumTransfers is not None:
+		parser.error('--freeHit allows unlimited transfers, so it cannot be combined with --maxNumTransfers')
 
 	inputSquadFn = vars(args)['inputSquad']
 	maxNumTransfers = vars(args)['maxNumTransfers']
@@ -32,6 +35,8 @@ if __name__ == '__main__':
 	if inputSquadFn is not None and maxNumTransfers is not None:
 		maxNumTransfers = int(maxNumTransfers)
 		analyzer.findBestTransferOptions(inputSquadFn, maxNumTransfers, outFn, squadStat, outputSquadJson)
+	elif args.freeHit:
+		analyzer.findFreeHitSquad(outFn, squadStat, outputSquadJson, inputSquadFn)
 	else:
 		analyzer.findBestSquad(outFn, squadStat, outputSquadJson)
 

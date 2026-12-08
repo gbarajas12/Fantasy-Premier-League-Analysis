@@ -120,3 +120,30 @@ def test_no_complete_squad_gives_clear_error_instead_of_empty_json(tmp_path):
     except AssertionError as e:
         assert "no complete squad" in str(e)
     assert not squadJsonFn.exists()
+
+
+def test_transfers_json_bank_is_after_sell_price_tax(tmp_path):
+    # PlayerB (now 25, bought at 20) sells for 22, so with 20 in the bank, buying
+    # PlayerA for 35 leaves 7, not the 10 left if PlayerB sold for 25
+    a = _build_small_analyzer()
+    squadFn = _write_input_squad(tmp_path, "PlayerB", 2.0)
+    squad = json.loads(squadFn.read_text())
+    squad["purchase_prices"] = {"PlayerB X": 2.0}
+    squadFn.write_text(json.dumps(squad))
+    squadJsonFn = tmp_path / "after.json"
+    a.findBestTransferOptions(str(squadFn), 1, str(tmp_path / "transfers.txt"), outSquadJsonFn=str(squadJsonFn))
+    result = json.loads(squadJsonFn.read_text())
+    assert result["keepers"] == ["PlayerA X"]
+    assert result["bank"] == 0.7
+
+
+def test_transfers_json_bank_unchanged_without_transfers(tmp_path):
+    # PlayerA has accrued profit, but is kept, so there's no tax
+    a = _build_small_analyzer()
+    squadFn = _write_input_squad(tmp_path, "PlayerA", 1.3)
+    squad = json.loads(squadFn.read_text())
+    squad["purchase_prices"] = {"PlayerA X": 2.0}
+    squadFn.write_text(json.dumps(squad))
+    squadJsonFn = tmp_path / "after.json"
+    a.findBestTransferOptions(str(squadFn), 1, str(tmp_path / "transfers.txt"), outSquadJsonFn=str(squadJsonFn))
+    assert json.loads(squadJsonFn.read_text())["bank"] == 1.3

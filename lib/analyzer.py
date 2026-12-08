@@ -4,6 +4,7 @@ from enum import Enum
 import json
 import random
 import fpl_data_files
+import free_hit
 from sklearn import linear_model
 import matplotlib.pyplot as plt
 
@@ -1087,6 +1088,11 @@ class Analyzer:
 	# to "can the bank plus the taxed proceeds of what's actually sold cover
 	# what's actually bought" - see the module notes above _getSellPrice.
 	def _isTransferAffordable(self, squadData):
+		return self._getBankAfterTransfers(squadData) >= 0
+
+	# Money left (negative if unaffordable) after transferring from the input squad
+	# to squadData, with sold players netting only their taxed sell price.
+	def _getBankAfterTransfers(self, squadData):
 		inSquadIds = {p.playerId for posList in squadData.positionTbl for p in posList}
 		boughtCost = sum(p.nowCost for posList in squadData.positionTbl for p in posList
 						  if p.playerId not in self.inputSquadPlayers)
@@ -1094,7 +1100,7 @@ class Analyzer:
 							for posList in self.inputSquadData.positionTbl for p in posList
 							if p.playerId not in inSquadIds)
 		bank = self.budget - self.inputSquadData.totalCost
-		return boughtCost <= bank + soldProceeds
+		return bank + soldProceeds - boughtCost
 
 	def _dfsFindBestSquad(self, teamCountTbl, curIdxList, bestSquadData, curSquadData, numConsecutiveBadSearches, numPlayersNotOnInputSquad=None, outFn=None):
 		# assemble every possible squad
@@ -1296,8 +1302,8 @@ class Analyzer:
 		assert curSquadData.totalCost + minRemainingCost <= self.budget, f"Error: required_players plus the cheapest possible remaining squad would cost {(curSquadData.totalCost + minRemainingCost)/10.0}m, exceeding the budget of {self.budget/10.0}m."
 
 	# Writes squadData in the input squad file format (see _readInCustomSquadJSON):
-	# player names by position, plus the money left in the bank (in millions) out
-	# of the budget, so the file can be fed back in as an input squad. Also
+	# player names by position, plus the money left in the bank (in millions;
+	# squadData.bank if set, else what is left of the budget), so the file can be fed back in as an input squad. Also
 	# writes purchase_prices for whichever players have an entry in
 	# squadData.purchasePriceTbl, so a later sell-price tax calculation on this
 	# squad isn't stuck treating every player as just bought at nowCost.
@@ -1306,7 +1312,8 @@ class Analyzer:
 		squadJson = dict()
 		for key, posList in zip(("keepers", "defenders", "midfielders", "forwards"), squadData.positionTbl):
 			squadJson[key] = [playerData.name for playerData in posList]
-		squadJson["bank"] = round((self.budget - squadData.totalCost) / 10.0, 1)
+		bank = squadData.bank if squadData.bank is not None else self.budget - squadData.totalCost
+		squadJson["bank"] = round(bank / 10.0, 1)
 		purchasePrices = {playerData.name: round(squadData.purchasePriceTbl[playerData.playerId] / 10.0, 1)
 						   for posList in squadData.positionTbl for playerData in posList
 						   if playerData.playerId in squadData.purchasePriceTbl}
@@ -1341,6 +1348,135 @@ class Analyzer:
 		bestSquadData = self._searchBestSquad(outFn)
 		if outSquadJsonFn is not None:
 			self._writeSquadToJSON(bestSquadData, outSquadJsonFn)
+
+	# Finds the best squad for a free hit, where only the active squad (the starting
+	# 11) matters, in contrast to findBestSquad, which values all 15 players equally:
+	# 1. For each legal formation, set aside the least money that its substitutes can cost.
+	# 2. Find the active squad with the highest squadStat total that the rest of the
+	#    budget can buy, over all formations (the cheapest one on ties).
+	# 3. Spend whatever is left of the whole budget on the best substitutes by squadStat
+	#    for that active squad.
+	# The cheapest substitutes in step 1 may turn out to be unavailable for a given active
+	# squad (already in it, or their club is full), so an active squad only counts if the
+	# cheapest substitutes still available for it fit in the budget.
+	# Players in required_players must be in the active squad.
+	# If squadFn (an input squad file, as for findBestTransferOptions) is given, the squad
+	# is reached by any number of transfers from it. A transferred-out player nets only
+	# his taxed sell price (_getSellPrice), while a kept player costs nothing. This is the
+	# same as a budget of the bank plus every input player's sell price, out of which an
+	# input player costs his sell price and any other player his nowCost. The input
+	# squad's players are eligible regardless of their stats, as in
+	# findBestTransferOptions. Without squadFn, the budget is self.budget.
+	# Returns (active squad player list, substitute player list).
+	def findFreeHitSquad(self, outFn, squadStat='total_points', outSquadJsonFn=None, squadFn=None):
+		assert squadStat in VALID_SQUAD_OPTIMIZATION_STATS, f"Unknown squadStat: {squadStat}"
+		self.squadOptimizationStat = squadStat
+		self._medianPointsPerMatchCache = dict() # lastCompletedGameWeek may have changed since the last call
+		inputPlayers = list()
+		budget = self.budget
+		if squadFn is not None:
+			budget = self._loadInputSquad(squadFn)
+			inputPlayers = [p for posList in self.inputSquadData.positionTbl for p in posList]
+		inputIds = {p.playerId for p in inputPlayers}
+		sellPriceTbl = {p.playerId: self._getSellPrice(self.inputSquadData, p) for p in inputPlayers}
+		def getCost(playerData):
+			return sellPriceTbl.get(playerData.playerId, playerData.nowCost)
+		self._resolveRequiredPlayers()
+		required = self.requiredPlayerData
+		requiredIds = {p.playerId for p in required}
+		requiredCost = sum(getCost(p) for p in required)
+		requiredCounts = [sum(1 for p in required if p.positionId == posIdx+1) for posIdx in range(self.numPositions)]
+		for posIdx, count in enumerate(requiredCounts):
+			assert count <= self.maxPositionCountTbl[posIdx], f"Error: too many required_players at position {self.positionIdTbl[posIdx+1]}: {count}. The active squad can only have {self.maxPositionCountTbl[posIdx]}."
+		requiredClubCounts = self._getClubCounts(required)
+		for teamId, count in requiredClubCounts.items():
+			assert count <= self.maxNumPlayersPerTeam, f"Error: too many required_players from {self.teamIdTbl[teamId].name}: {count}. Max allowed per club is {self.maxNumPlayersPerTeam}."
+		formations = [formation for formation in free_hit.getFormations(self.minPositionCountTbl, self.maxPositionCountTbl, self.startingSquadSize)
+					  if all(requiredCounts[posIdx] <= formation[posIdx] <= self.positionCountTbl[posIdx] for posIdx in range(self.numPositions))]
+		assert len(formations) > 0, "Error: no legal formation has room for all of the required_players."
+
+		playerLists = self._buildFilteredPlayerPositionLists(requiredIds | inputIds)
+		playerLists = [[p for p in posList if p.playerId not in requiredIds] for posList in playerLists]
+		numFullClubs = (self.fullSquadSize - 1) // self.maxNumPlayersPerTeam # other than the player being considered
+		best = None # (score, active squad, substitute counts by position)
+		for formation in formations:
+			subCounts = [self.positionCountTbl[posIdx] - formation[posIdx] for posIdx in range(self.numPositions)]
+			openCounts = [formation[posIdx] - requiredCounts[posIdx] for posIdx in range(self.numPositions)]
+			cheapestSubs = self._findFreeHitSubs(playerLists, getCost, required, subCounts, budget, True)
+			if cheapestSubs is None:
+				continue
+			activeBudget = budget - sum(getCost(p) for p in cheapestSubs)
+			def canAddSubs(picked, cost):
+				return self._findFreeHitSubs(playerLists, getCost, required + picked, subCounts, budget - requiredCost - cost, True) is not None
+			candidates = [free_hit.pruneDominatedPlayers(playerLists[posIdx], self._getSquadObjectiveValue, getCost, openCounts[posIdx], numFullClubs) if openCounts[posIdx] > 0 else list()
+						  for posIdx in range(self.numPositions)]
+			result = free_hit.searchBestPlayers(candidates, openCounts, activeBudget - requiredCost, requiredClubCounts, self.maxNumPlayersPerTeam,
+												self._getSquadObjectiveValue, getCost, best[0] if best is not None else float('-inf'), canAddSubs)
+			if result is not None:
+				best = (result[0], required + result[1], subCounts)
+		assert best is not None, f"Error: no legal squad fits in the budget of {budget/10.0}m."
+
+		(_, activeSquad, subCounts) = best
+		subs = self._findFreeHitSubs(playerLists, getCost, activeSquad, subCounts, budget - sum(getCost(p) for p in activeSquad), False)
+		activeSquad = sorted(activeSquad, key=lambda p: (p.positionId, -self._getSquadObjectiveValue(p)))
+		squadData = SquadData(self.numPositions)
+		for playerData in activeSquad + subs:
+			squadData.positionTbl[playerData.positionId-1].append(playerData)
+			squadData.totalCost += playerData.nowCost
+			squadData.totalPoints += playerData.totalPoints
+			squadData.objectiveValue += self._getSquadObjectiveValue(playerData)
+		squadData.bank = budget - sum(getCost(p) for p in activeSquad + subs)
+		for playerData in activeSquad + subs:
+			if playerData.playerId not in inputIds:
+				if squadFn is not None: # bought now
+					squadData.purchasePriceTbl[playerData.playerId] = playerData.nowCost
+			elif playerData.playerId in self.inputSquadData.purchasePriceTbl:
+				squadData.purchasePriceTbl[playerData.playerId] = self.inputSquadData.purchasePriceTbl[playerData.playerId]
+		self._writeBestSquadToFile(squadData, outFn)
+		with open(outFn, 'a') as fOut:
+			for title, playerList in (("Active Squad", activeSquad), ("Substitutes", subs)):
+				fOut.write(f"{title}\n")
+				for playerData in playerList:
+					fOut.write("%s\t%s\n" % (self.positionIdTbl[playerData.positionId], playerData.name))
+				fOut.write("Cost: %.1f\n" % (sum(p.nowCost for p in playerList)/10.0))
+				fOut.write("%s: %g\n\n" % (squadStat, round(sum(self._getSquadObjectiveValue(p) for p in playerList), 1)))
+			if squadFn is not None:
+				newIds = {p.playerId for p in activeSquad + subs}
+				for title, playerList in (("Players Out", [p for p in inputPlayers if p.playerId not in newIds]),
+										  ("Players In", [p for p in activeSquad + subs if p.playerId not in inputIds])):
+					fOut.write(f"{title}:\n")
+					for playerData in playerList:
+						fOut.write(f"{playerData.name}\n")
+					fOut.write("\n")
+			fOut.write("Bank: %.1f\n" % (squadData.bank/10.0))
+		if outSquadJsonFn is not None:
+			self._writeSquadToJSON(squadData, outSquadJsonFn)
+		return (activeSquad, subs)
+
+	def _getClubCounts(self, playerList):
+		clubCounts = dict()
+		for playerData in playerList:
+			clubCounts[playerData.teamId] = clubCounts.get(playerData.teamId, 0) + 1
+		return clubCounts
+
+	# The best substitutes for activeSquad (or the cheapest ones, if cheapest is set)
+	# costing at most budget in total, or None if there are none.
+	def _findFreeHitSubs(self, playerLists, getCost, activeSquad, subCounts, budget, cheapest):
+		getValue = (lambda p: -getCost(p)) if cheapest else self._getSquadObjectiveValue
+		clubCounts = self._getClubCounts(activeSquad)
+		activeIds = {p.playerId for p in activeSquad}
+		numSubs = sum(subCounts)
+		candidates = list()
+		for posIdx in range(self.numPositions):
+			posList = list()
+			if subCounts[posIdx] > 0:
+				posList = [p for p in playerLists[posIdx] if getCost(p) <= budget and p.playerId not in activeIds
+						   and clubCounts.get(p.teamId, 0) < self.maxNumPlayersPerTeam]
+				# each other substitute makes at most one club (its own) unavailable
+				posList = free_hit.pruneDominatedPlayers(posList, getValue, getCost, 1, numSubs - 1)
+			candidates.append(posList)
+		result = free_hit.searchBestPlayers(candidates, subCounts, budget, clubCounts, self.maxNumPlayersPerTeam, getValue, getCost)
+		return None if result is None else result[1]
 
 	# playerId -> points scored over the windowSize gameweeks ending at weekIdx
 	# (only gameweeks in the analysis range), as an exact integer. Built straight
@@ -1419,28 +1555,31 @@ class Analyzer:
 		activeSquadPoints = self._evaluateStrategy(self.statTypeForSquad, self.statTypeForCaptain, self.inputSquadData)
 		return (self.inputSquadData.totalPoints, activeSquadPoints)
 
-	def findBestTransferOptions(self, squadFn, maxNumTransfers, outFn, squadStat='total_points', outSquadJsonFn=None):
-		assert squadStat in VALID_SQUAD_OPTIMIZATION_STATS, f"Unknown squadStat: {squadStat}"
-		self.squadOptimizationStat = squadStat # also defensive: never inherit a stat left over from a prior findBestSquad call on this instance
-		self._medianPointsPerMatchCache = dict() # lastCompletedGameWeek may have changed since the last call
+	# Reads squadFn into self.inputSquadData/inputSquadPlayers, and sets self.budget
+	# to its untaxed value (players' nowCost plus bank), the upper bound that
+	# findBestTransferOptions' DFS prunes against (see _isTransferAffordable).
+	# Prints and returns the real, taxed liquidation value instead: bank plus what
+	# fully selling the squad would actually net.
+	def _loadInputSquad(self, squadFn):
 		self.inputSquadData = SquadData(self.numPositions)
 		self.inputSquadPlayers = set()
-		self.maxNumTransfers = maxNumTransfers
-		playerList = list()
 		# initialize budget to 0. Will be set to total cost of players + remaining in bank
 		self.budget = 0
-		# read squad data from file
-		self._readInCustomSquadJSON(squadFn, playerList)
-		# find metadata of squad
+		self._readInCustomSquadJSON(squadFn, list())
 		self._findCustomSquadMetadata()
-		# self.budget is the untaxed upper bound the DFS prunes against (see
-		# _isTransferAffordable) - print the real, taxed liquidation value instead:
-		# bank plus what fully selling the current squad would actually net.
 		bank = self.budget - self.inputSquadData.totalCost
 		taxedBudget = bank + sum(self._getSellPrice(self.inputSquadData, p)
 								  for posList in self.inputSquadData.positionTbl for p in posList)
 		taxNote = " (tax reduces this from %.1fm)" % (self.budget/10.0) if taxedBudget < self.budget else ""
 		print("Budget: %.1fm euros%s" % (taxedBudget/10.0, taxNote))
+		return taxedBudget
+
+	def findBestTransferOptions(self, squadFn, maxNumTransfers, outFn, squadStat='total_points', outSquadJsonFn=None):
+		assert squadStat in VALID_SQUAD_OPTIMIZATION_STATS, f"Unknown squadStat: {squadStat}"
+		self.squadOptimizationStat = squadStat # also defensive: never inherit a stat left over from a prior findBestSquad call on this instance
+		self._medianPointsPerMatchCache = dict() # lastCompletedGameWeek may have changed since the last call
+		self.maxNumTransfers = maxNumTransfers
+		self._loadInputSquad(squadFn)
 		self._resolveRequiredPlayers()
 		self._createPlayerPositionTbl()
 		# find best team given the max transfers allowed
@@ -1484,6 +1623,7 @@ class Analyzer:
 				addedPlayers = iter([p for p in bestSquadData.positionTbl[posIdx] if p.playerId not in self.inputSquadPlayers])
 				newSquadData.positionTbl[posIdx] = [p if p.playerId in playersNotTransfered else next(addedPlayers) for p in self.inputSquadData.positionTbl[posIdx]]
 			newSquadData.totalCost = bestSquadData.totalCost
+			newSquadData.bank = self._getBankAfterTransfers(newSquadData)
 			# kept players carry forward whatever purchase price was already on
 			# record; newly bought players are bought now, at nowCost
 			for posList in newSquadData.positionTbl:
